@@ -323,10 +323,13 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     }
     const buyAmt = sell_amount ? Number(sell_amount) * MOCK_EURC_TRY_RATE : Number(buy_amount);
     const fee = (sellAmt * 0.005).toFixed(7);
+    const netBuyAmt = buyAmt - Number(fee) * MOCK_EURC_TRY_RATE;
     res.json({
       price: MOCK_EURC_TRY_RATE.toFixed(7),
+      // total_price is fee-inclusive: sell_amount = buy_amount * total_price.
+      total_price: (sellAmt / netBuyAmt).toFixed(7),
       sell_amount: sellAmt.toFixed(7),
-      buy_amount: (buyAmt - Number(fee) * MOCK_EURC_TRY_RATE).toFixed(7),
+      buy_amount: netBuyAmt.toFixed(7),
       fee: { total: fee, asset: `stellar:EURC:${EURC_ISSUER}`, details: [{ name: "Mock anchor fee", amount: fee }] },
     });
   });
@@ -352,6 +355,8 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
       id,
       expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
       price: MOCK_EURC_TRY_RATE.toFixed(7),
+      // total_price is fee-inclusive: sell_amount = buy_amount * total_price.
+      total_price: (sellAmt / Number(buyAmt)).toFixed(7),
       sell_asset,
       buy_asset,
       sell_amount: sellAmt.toFixed(7),
@@ -497,7 +502,8 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
       created_at: new Date().toISOString(),
     });
     console.log(`[mock-anchor] SEP-31 transaction ${id} created for ${account}, expecting EURC payment with memo "${id}"`);
-    res.json({
+    // SEP-31 specifies 201 Created for a successful POST /transactions.
+    res.status(201).json({
       id,
       stellar_account_id: signingKeypair.publicKey(),
       stellar_memo_type: "text",
