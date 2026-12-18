@@ -107,18 +107,18 @@ const RECEIVER_FIELDS = {
   bank_account_number: { type: "string", description: "Recipient's IBAN" },
 };
 
-function requireBearerAccount(req, res) {
+function requireBearerAccount(req, res, unauthorizedStatus = 401) {
   const auth = req.headers.authorization || "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : null;
   if (!token) {
-    res.status(401).json({ error: "Missing Bearer token" });
+    res.status(unauthorizedStatus).json({ error: "Missing Bearer token" });
     return null;
   }
   try {
     const payload = jwt.verify(token, JWT_SECRET);
     return payload.sub;
   } catch {
-    res.status(401).json({ error: "Invalid or expired token" });
+    res.status(unauthorizedStatus).json({ error: "Invalid or expired token" });
     return null;
   }
 }
@@ -258,11 +258,21 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
   });
 
   // ---- SEP-38: Anchor RFQ (quotes) ----
+  // A real SEP-31 payout has no Stellar leg at all — the idiomatic SEP-38
+  // representation of TRY here is the off-chain `iso4217:TRY`. This mock
+  // also issues an on-chain `stellar:TRY:<issuer>` token purely as an
+  // optional demo artifact (see README.md "demonstration artifact"), so
+  // both representations are accepted as equivalent for quoting.
+  const TRY_STELLAR_ASSET = `stellar:TRY:${tryIssuerKeypair.publicKey()}`;
+  const TRY_OFFCHAIN_ASSET = "iso4217:TRY";
+  const isTryAsset = (asset) => asset === TRY_STELLAR_ASSET || asset === TRY_OFFCHAIN_ASSET;
+
   app.get("/sep38/info", (req, res) => {
     res.json({
       assets: [
         { asset: `stellar:EURC:${EURC_ISSUER}` },
-        { asset: `stellar:TRY:${tryIssuerKeypair.publicKey()}` },
+        { asset: TRY_OFFCHAIN_ASSET },
+        { asset: TRY_STELLAR_ASSET },
       ],
     });
   });
@@ -279,7 +289,8 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     }
     res.json({
       buy_assets: [
-        { asset: `stellar:TRY:${tryIssuerKeypair.publicKey()}`, price: MOCK_EURC_TRY_RATE.toFixed(7), decimals: 7 },
+        { asset: TRY_OFFCHAIN_ASSET, price: MOCK_EURC_TRY_RATE.toFixed(7), decimals: 7 },
+        { asset: TRY_STELLAR_ASSET, price: MOCK_EURC_TRY_RATE.toFixed(7), decimals: 7 },
       ],
     });
   });
@@ -289,7 +300,7 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     if (!sell_asset || !buy_asset || (!sell_amount && !buy_amount)) {
       return res.status(400).json({ error: "sell_asset, buy_asset and one of sell_amount/buy_amount are required" });
     }
-    if (sell_asset !== `stellar:EURC:${EURC_ISSUER}` || buy_asset !== `stellar:TRY:${tryIssuerKeypair.publicKey()}`) {
+    if (sell_asset !== `stellar:EURC:${EURC_ISSUER}` || !isTryAsset(buy_asset)) {
       return res.status(404).json({ error: "sell_asset or buy_asset not found — this mock anchor only quotes EURC -> TRY" });
     }
     const sellAmt = sell_amount ? Number(sell_amount) : Number(buy_amount) / MOCK_EURC_TRY_RATE;
@@ -315,7 +326,7 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     const account = requireBearerAccount(req, res);
     if (!account) return;
     const { sell_asset, buy_asset, sell_amount, buy_amount } = req.body || {};
-    if (sell_asset !== `stellar:EURC:${EURC_ISSUER}` || buy_asset !== `stellar:TRY:${tryIssuerKeypair.publicKey()}`) {
+    if (sell_asset !== `stellar:EURC:${EURC_ISSUER}` || !isTryAsset(buy_asset)) {
       return res.status(404).json({ error: "sell_asset or buy_asset not found — this mock anchor only quotes EURC -> TRY" });
     }
     const sellAmt = sell_amount ? Number(sell_amount) : Number(buy_amount) / MOCK_EURC_TRY_RATE;
@@ -401,25 +412,43 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
       id: account,
       ...(mockMaskedFields ? { mock_masked_fields: mockMaskedFields } : {}),
     });
-    res.json({ id: account });
+    // SEP-12 specifies 202 Accepted for a successful PUT.
+    res.status(202).json({ id: account });
+  });
+
+  app.delete("/sep12/customer/:id", (req, res) => {
+    const account = requireBearerAccount(req, res);
+    if (!account) return;
+    let deleted = false;
+    for (const key of customers.keys()) {
+      if (key.startsWith(`${req.params.id}:`) || key === req.params.id) {
+        customers.delete(key);
+        deleted = true;
+      }
+    }
+    if (!deleted) return res.status(404).json({ error: "customer not found" });
+    res.status(200).end();
   });
 
   // ---- SEP-31: Direct Payments ----
   app.get("/sep31/info", (req, res) => {
+    // `quote_id` is a top-level POST /transactions parameter (SEP-38
+    // integration), not a SEP-9-style "fields" entry — this anchor
+    // requires no extra transaction fields beyond amount/asset_code/quote_id.
     res.json({
       receive: {
         EURC: {
           enabled: true,
           min_amount: MIN_EURC_AMOUNT,
           max_amount: MAX_EURC_AMOUNT,
-          fields: { transaction: { quote_id: { description: "SEP-38 quote id" } } },
         },
       },
     });
   });
 
   app.post("/sep31/transactions", (req, res) => {
-    const account = requireBearerAccount(req, res);
+    // SEP-31 (unlike SEP-12/38) specifies 403, not 401, for a missing/invalid token.
+    const account = requireBearerAccount(req, res, 403);
     if (!account) return;
     const { amount, asset_code, quote_id } = req.body || {};
     if (asset_code !== "EURC") {
