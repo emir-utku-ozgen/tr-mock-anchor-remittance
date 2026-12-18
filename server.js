@@ -298,7 +298,8 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     }
     res.json({
       buy_assets: [
-        { asset: TRY_OFFCHAIN_ASSET, price: MOCK_EURC_TRY_RATE.toFixed(7), decimals: 7 },
+        // TRY is a fiat currency — 2 decimal places (kuruş), not EURC's 7.
+        { asset: TRY_OFFCHAIN_ASSET, price: MOCK_EURC_TRY_RATE.toFixed(7), decimals: 2 },
         { asset: TRY_STELLAR_ASSET, price: MOCK_EURC_TRY_RATE.toFixed(7), decimals: 7 },
       ],
     });
@@ -327,7 +328,7 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     res.json({
       price: MOCK_EURC_TRY_RATE.toFixed(7),
       // total_price is fee-inclusive: sell_amount = buy_amount * total_price.
-      total_price: (sellAmt / netBuyAmt).toFixed(7),
+      total_price: (sellAmt / netBuyAmt).toFixed(10),
       sell_amount: sellAmt.toFixed(7),
       buy_amount: netBuyAmt.toFixed(7),
       fee: { total: fee, asset: `stellar:EURC:${EURC_ISSUER}`, details: [{ name: "Mock anchor fee", amount: fee }] },
@@ -335,7 +336,8 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
   });
 
   app.post("/sep38/quote", (req, res) => {
-    const account = requireBearerAccount(req, res);
+    // SEP-38 (like SEP-31) specifies 403, not 401, for a missing/invalid token.
+    const account = requireBearerAccount(req, res, 403);
     if (!account) return;
     const { sell_asset, buy_asset, sell_amount, buy_amount } = req.body || {};
     if (sell_asset !== `stellar:EURC:${EURC_ISSUER}` || !isTryAsset(buy_asset)) {
@@ -356,7 +358,7 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
       expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
       price: MOCK_EURC_TRY_RATE.toFixed(7),
       // total_price is fee-inclusive: sell_amount = buy_amount * total_price.
-      total_price: (sellAmt / Number(buyAmt)).toFixed(7),
+      total_price: (sellAmt / Number(buyAmt)).toFixed(10),
       sell_asset,
       buy_asset,
       sell_amount: sellAmt.toFixed(7),
@@ -368,7 +370,7 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
   });
 
   app.get("/sep38/quote/:id", (req, res) => {
-    const account = requireBearerAccount(req, res);
+    const account = requireBearerAccount(req, res, 403);
     if (!account) return;
     const quote = quotes.get(req.params.id);
     if (!quote) return res.status(404).json({ error: "quote not found" });
