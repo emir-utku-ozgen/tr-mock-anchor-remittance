@@ -165,6 +165,10 @@ async function main() {
 
   const app = express();
   app.use(express.json());
+  // SEP-10's POST /auth is specified as JSON, but some clients (including
+  // SDF's own stellar-anchor-tests suite) post it as a form body — accept
+  // both rather than rejecting a spec-compliant-enough request.
+  app.use(express.urlencoded({ extended: true }));
 
   // ---- SEP-1: stellar.toml ----
   // Endpoint URLs are derived per-request (publicBaseUrl) rather than
@@ -192,6 +196,7 @@ issuer="${EURC_ISSUER}"
 is_asset_anchored=true
 anchor_asset_type="fiat"
 anchor_asset="EUR"
+status="live"
 desc="Circle's real EURC on Stellar Testnet — see CORRIDOR_VERIFICATION.md for issuer verification."
 
 [[CURRENCIES]]
@@ -200,6 +205,7 @@ issuer="${tryIssuerKeypair.publicKey()}"
 is_asset_anchored=true
 anchor_asset_type="fiat"
 anchor_asset="TRY"
+status="live"
 desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, not a real anchor. Exists only so this local test harness has a Stellar asset to quote and (optionally) demonstrate a payout with."
 `);
   });
@@ -241,7 +247,10 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
       // (right domain, right server key, right timebounds, correctly
       // shaped) without re-deriving on-chain signer thresholds — adequate
       // for a local Testnet-only harness, not for a real anchor.
-      const token = jwt.sign({ sub: clientAccountID, iss: HOME_DOMAIN }, JWT_SECRET, { expiresIn: "1h" });
+      // `iss` must be a URI (SEP-10 §Token) — the auth endpoint itself is
+      // the natural choice, and matches WEB_AUTH_ENDPOINT in stellar.toml.
+      const iss = `${publicBaseUrl(req.headers, HOME_DOMAIN)}/auth`;
+      const token = jwt.sign({ sub: clientAccountID, iss }, JWT_SECRET, { expiresIn: "1h" });
       res.json({ token });
     } catch (err) {
       res.status(400).json({ error: `Invalid challenge transaction: ${err.message}` });
@@ -249,6 +258,32 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
   });
 
   // ---- SEP-38: Anchor RFQ (quotes) ----
+  app.get("/sep38/info", (req, res) => {
+    res.json({
+      assets: [
+        { asset: `stellar:EURC:${EURC_ISSUER}` },
+        { asset: `stellar:TRY:${tryIssuerKeypair.publicKey()}` },
+      ],
+    });
+  });
+
+  app.get("/sep38/prices", (req, res) => {
+    const { sell_asset, sell_amount, buy_amount } = req.query;
+    if (!sell_asset || (!sell_amount && !buy_amount)) {
+      return res.status(400).json({ error: "sell_asset and one of sell_amount/buy_amount are required" });
+    }
+    // This mock only ever quotes one pairing (EURC -> TRY), so "prices for
+    // every buy_asset available against sell_asset" is just that one row.
+    if (sell_asset !== `stellar:EURC:${EURC_ISSUER}`) {
+      return res.json({ buy_assets: [] });
+    }
+    res.json({
+      buy_assets: [
+        { asset: `stellar:TRY:${tryIssuerKeypair.publicKey()}`, price: MOCK_EURC_TRY_RATE.toFixed(7), decimals: 7 },
+      ],
+    });
+  });
+
   app.get("/sep38/price", (req, res) => {
     const { sell_asset, buy_asset, sell_amount, buy_amount } = req.query;
     if (!sell_asset || !buy_asset || (!sell_amount && !buy_amount)) {
@@ -304,6 +339,14 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
       fee: { total: fee, asset: sell_asset, details: [{ name: "Mock anchor fee", amount: fee }] },
     };
     quotes.set(id, quote);
+    res.json(quote);
+  });
+
+  app.get("/sep38/quote/:id", (req, res) => {
+    const account = requireBearerAccount(req, res);
+    if (!account) return;
+    const quote = quotes.get(req.params.id);
+    if (!quote) return res.status(404).json({ error: "quote not found" });
     res.json(quote);
   });
 
