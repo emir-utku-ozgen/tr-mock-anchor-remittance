@@ -221,7 +221,10 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
         HOME_DOMAIN,
         300,
         NETWORK_PASSPHRASE,
-        HOME_DOMAIN
+        HOME_DOMAIN,
+        // A `memo` query param (e.g. one shared Stellar account used for two
+        // different claim links) differentiates the resulting JWT `sub` below.
+        req.query.memo || null
       );
       res.json({ transaction, network_passphrase: NETWORK_PASSPHRASE });
     } catch (err) {
@@ -233,7 +236,7 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     const { transaction } = req.body || {};
     if (!transaction) return res.status(400).json({ error: "`transaction` is required" });
     try {
-      const { clientAccountID } = WebAuth.readChallengeTx(
+      const { clientAccountID, memo } = WebAuth.readChallengeTx(
         transaction,
         signingKeypair.publicKey(),
         NETWORK_PASSPHRASE,
@@ -250,7 +253,11 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
       // `iss` must be a URI (SEP-10 §Token) — the auth endpoint itself is
       // the natural choice, and matches WEB_AUTH_ENDPOINT in stellar.toml.
       const iss = `${publicBaseUrl(req.headers, HOME_DOMAIN)}/auth`;
-      const token = jwt.sign({ sub: clientAccountID, iss }, JWT_SECRET, { expiresIn: "1h" });
+      // A memo-qualified `sub` (`account:memo`) is how one Stellar account
+      // used across two separate sessions (e.g. two claim links) is kept
+      // as two distinct SEP-12 customer records downstream.
+      const sub = memo ? `${clientAccountID}:${memo}` : clientAccountID;
+      const token = jwt.sign({ sub, iss }, JWT_SECRET, { expiresIn: "1h" });
       res.json({ token });
     } catch (err) {
       res.status(400).json({ error: `Invalid challenge transaction: ${err.message}` });
@@ -271,7 +278,9 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     res.json({
       assets: [
         { asset: `stellar:EURC:${EURC_ISSUER}` },
-        { asset: TRY_OFFCHAIN_ASSET },
+        // Off-chain assets need a settlement method — the actual SEP-31
+        // payout is a (simulated) bank wire, see README.md.
+        { asset: TRY_OFFCHAIN_ASSET, buy_delivery_methods: [{ name: "WIRE", description: "Simulated Turkish bank wire (FAST/EFT)" }] },
         { asset: TRY_STELLAR_ASSET },
       ],
     });
