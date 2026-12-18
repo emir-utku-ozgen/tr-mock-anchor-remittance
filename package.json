@@ -1,8 +1,12 @@
 {
-  "name": "ferry-mock-anchor",
+  "name": "tr-mock-anchor-remittance",
   "version": "1.0.0",
-  "private": true,
-  "description": "Minimal mock SEP-1/10/12/38/31 anchor for Ferry's local EURC -> TRY corridor test. Not a production anchor implementation — see README.md.",
+  "license": "MIT",
+  "description": "Minimal mock SEP-1/10/12/38/31 Stellar Testnet anchor for a EURC -> TRY remittance corridor. Not a production anchor implementation — see README.md.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/emir-utku-ozgen/tr-mock-anchor-remittance.git"
+  },
   "main": "server.js",
   "type": "commonjs",
   "scripts": {
