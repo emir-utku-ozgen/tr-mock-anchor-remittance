@@ -309,12 +309,12 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
 
   // Sends a stored quote with its internal _reference_* props stripped from
   // the body and surfaced as headers instead.
-  const sendQuote = (res, quote) => {
+  const sendQuote = (res, quote, status = 200) => {
     const { _reference_rate, _reference_rate_source, _reference_rate_as_of, ...body } = quote;
     if (_reference_rate) res.set("X-Reference-Rate", _reference_rate);
     if (_reference_rate_source) res.set("X-Reference-Rate-Source", _reference_rate_source);
     if (_reference_rate_as_of) res.set("X-Reference-Rate-As-Of", _reference_rate_as_of);
-    res.json(body);
+    res.status(status).json(body);
   };
 
   app.get("/sep38/prices", async (req, res) => {
@@ -417,7 +417,8 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
       _reference_rate_as_of: fx.rate.asOf,
     };
     quotes.set(id, quote);
-    sendQuote(res, quote);
+    // SEP-38 POST /quote returns 201 Created.
+    sendQuote(res, quote, 201);
   });
 
   app.get("/sep38/quote/:id", (req, res) => {
