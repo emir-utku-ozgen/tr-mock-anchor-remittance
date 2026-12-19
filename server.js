@@ -31,6 +31,7 @@ const { isQuoteExpired, sumPaymentAmounts, isSettlementSufficient } = require(".
 const { validateIban, maskIban } = require("./iban");
 const { customerKey } = require("./customerKey");
 const { publicBaseUrl } = require("./publicBaseUrl");
+const { getEurTryReferenceRate, priceEurcToTry } = require("./anchorCore");
 
 const PORT = Number(process.env.PORT || 4001);
 const HOME_DOMAIN = process.env.HOME_DOMAIN || `localhost:${PORT}`;
@@ -44,9 +45,11 @@ const HORIZON_URL = "https://horizon-testnet.stellar.org";
 // billions in authorized supply — see CORRIDOR_VERIFICATION.md §5).
 const EURC_ISSUER = "GB3Q6QDZYTHWT7E5PVS3W7FUT5GVAFC5KSZFFLPU25GO7VTC3NM2ZTVO";
 
-// Illustrative, fixed mock rate — not a live FX feed. Stated plainly so
-// nobody mistakes this for a real quoted market rate.
-const MOCK_EURC_TRY_RATE = 55.35;
+// EUR/TRY pricing comes from a live ECB *reference* rate (anchorCore.js,
+// via Frankfurter), shared with Ferry's embedded anchor. There is no fixed
+// fallback rate: if no fresh reference rate is available the SEP-38 endpoints
+// refuse to quote (503). TRY is still a simulated Testnet asset — only the
+// rate is live.
 
 // Testnet-friendly amount range: real Testnet EURC is scarce (Circle's own
 // faucet gives small drips, and there's negligible DEX liquidity to
@@ -286,7 +289,17 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     });
   });
 
-  app.get("/sep38/prices", (req, res) => {
+  // Shared 503 body for when no fresh EUR/TRY reference rate is available.
+  const rateUnavailable = (res, fx) =>
+    res.status(503).json({
+      error: "rate_unavailable",
+      message:
+        fx.reason === "stale"
+          ? "No sufficiently fresh EUR/TRY reference rate is available; refusing to quote."
+          : "The EUR/TRY reference rate source is unreachable; refusing to quote.",
+    });
+
+  app.get("/sep38/prices", async (req, res) => {
     const { sell_asset, sell_amount, buy_amount } = req.query;
     if (!sell_asset || (!sell_amount && !buy_amount)) {
       return res.status(400).json({ error: "sell_asset and one of sell_amount/buy_amount are required" });
@@ -296,16 +309,19 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     if (sell_asset !== `stellar:EURC:${EURC_ISSUER}`) {
       return res.json({ buy_assets: [] });
     }
+    const fx = await getEurTryReferenceRate();
+    if (!fx.ok) return rateUnavailable(res, fx);
+    const price = fx.rate.rate.toFixed(7);
     res.json({
       buy_assets: [
         // TRY is a fiat currency — 2 decimal places (kuruş), not EURC's 7.
-        { asset: TRY_OFFCHAIN_ASSET, price: MOCK_EURC_TRY_RATE.toFixed(7), decimals: 2 },
-        { asset: TRY_STELLAR_ASSET, price: MOCK_EURC_TRY_RATE.toFixed(7), decimals: 7 },
+        { asset: TRY_OFFCHAIN_ASSET, price, decimals: 2 },
+        { asset: TRY_STELLAR_ASSET, price, decimals: 7 },
       ],
     });
   });
 
-  app.get("/sep38/price", (req, res) => {
+  app.get("/sep38/price", async (req, res) => {
     const { sell_asset, buy_asset, sell_amount, buy_amount } = req.query;
     if (!sell_asset || !buy_asset || (!sell_amount && !buy_amount)) {
       return res.status(400).json({ error: "sell_asset, buy_asset and one of sell_amount/buy_amount are required" });
@@ -313,29 +329,37 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     if (sell_asset !== `stellar:EURC:${EURC_ISSUER}` || !isTryAsset(buy_asset)) {
       return res.status(404).json({ error: "sell_asset or buy_asset not found — this mock anchor only quotes EURC -> TRY" });
     }
-    const sellAmt = sell_amount ? Number(sell_amount) : Number(buy_amount) / MOCK_EURC_TRY_RATE;
-    if (amountOutOfRange(sellAmt)) {
+    const fx = await getEurTryReferenceRate();
+    if (!fx.ok) return rateUnavailable(res, fx);
+    const rate = fx.rate.rate;
+    const probeSell = sell_amount ? Number(sell_amount) : Number(buy_amount) / rate;
+    if (amountOutOfRange(probeSell)) {
       // SEP-38's own error vocabulary for this — Ferry's TERMINAL_STATUSES
       // (components/TransferPanel.tsx) already recognizes too_small/too_large.
       return res.status(400).json({
-        error: sellAmt < MIN_EURC_AMOUNT ? "too_small" : "too_large",
+        error: probeSell < MIN_EURC_AMOUNT ? "too_small" : "too_large",
         message: `sell_amount must be between ${MIN_EURC_AMOUNT} and ${MAX_EURC_AMOUNT} EURC`,
       });
     }
-    const buyAmt = sell_amount ? Number(sell_amount) * MOCK_EURC_TRY_RATE : Number(buy_amount);
-    const fee = (sellAmt * 0.005).toFixed(7);
-    const netBuyAmt = buyAmt - Number(fee) * MOCK_EURC_TRY_RATE;
+    const p = priceEurcToTry({
+      referenceRate: rate,
+      sellAmount: sell_amount ? Number(sell_amount) : undefined,
+      buyAmount: buy_amount ? Number(buy_amount) : undefined,
+    });
     res.json({
-      price: MOCK_EURC_TRY_RATE.toFixed(7),
-      // total_price is fee-inclusive: sell_amount = buy_amount * total_price.
-      total_price: (sellAmt / netBuyAmt).toFixed(10),
-      sell_amount: sellAmt.toFixed(7),
-      buy_amount: netBuyAmt.toFixed(7),
-      fee: { total: fee, asset: `stellar:EURC:${EURC_ISSUER}`, details: [{ name: "Mock anchor fee", amount: fee }] },
+      price: p.price,
+      total_price: p.totalPrice,
+      sell_amount: p.sellAmount,
+      buy_amount: p.buyAmount,
+      fee: { total: p.feeString, asset: `stellar:EURC:${EURC_ISSUER}`, details: [{ name: "Mock anchor fee", amount: p.feeString }] },
+      // Reference rate kept distinct from the quoted transfer price.
+      reference_rate: rate.toFixed(7),
+      reference_rate_source: fx.rate.source,
+      reference_rate_as_of: fx.rate.asOf,
     });
   });
 
-  app.post("/sep38/quote", (req, res) => {
+  app.post("/sep38/quote", async (req, res) => {
     // SEP-38 (like SEP-31) specifies 403, not 401, for a missing/invalid token.
     const account = requireBearerAccount(req, res, 403);
     if (!account) return;
@@ -343,27 +367,35 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     if (sell_asset !== `stellar:EURC:${EURC_ISSUER}` || !isTryAsset(buy_asset)) {
       return res.status(404).json({ error: "sell_asset or buy_asset not found — this mock anchor only quotes EURC -> TRY" });
     }
-    const sellAmt = sell_amount ? Number(sell_amount) : Number(buy_amount) / MOCK_EURC_TRY_RATE;
-    if (amountOutOfRange(sellAmt)) {
+    const fx = await getEurTryReferenceRate();
+    if (!fx.ok) return rateUnavailable(res, fx);
+    const rate = fx.rate.rate;
+    const probeSell = sell_amount ? Number(sell_amount) : Number(buy_amount) / rate;
+    if (amountOutOfRange(probeSell)) {
       return res.status(400).json({
-        error: sellAmt < MIN_EURC_AMOUNT ? "too_small" : "too_large",
+        error: probeSell < MIN_EURC_AMOUNT ? "too_small" : "too_large",
         message: `sell_amount must be between ${MIN_EURC_AMOUNT} and ${MAX_EURC_AMOUNT} EURC`,
       });
     }
-    const fee = (sellAmt * 0.005).toFixed(7);
-    const buyAmt = (sellAmt * MOCK_EURC_TRY_RATE - Number(fee) * MOCK_EURC_TRY_RATE).toFixed(7);
+    const p = priceEurcToTry({
+      referenceRate: rate,
+      sellAmount: sell_amount ? Number(sell_amount) : undefined,
+      buyAmount: buy_amount ? Number(buy_amount) : undefined,
+    });
     const id = `mockq_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const quote = {
       id,
       expires_at: new Date(Date.now() + 5 * 60_000).toISOString(),
-      price: MOCK_EURC_TRY_RATE.toFixed(7),
-      // total_price is fee-inclusive: sell_amount = buy_amount * total_price.
-      total_price: (sellAmt / Number(buyAmt)).toFixed(10),
+      price: p.price,
+      total_price: p.totalPrice,
       sell_asset,
       buy_asset,
-      sell_amount: sellAmt.toFixed(7),
-      buy_amount: buyAmt,
-      fee: { total: fee, asset: sell_asset, details: [{ name: "Mock anchor fee", amount: fee }] },
+      sell_amount: p.sellAmount,
+      buy_amount: p.buyAmount,
+      fee: { total: p.feeString, asset: sell_asset, details: [{ name: "Mock anchor fee", amount: p.feeString }] },
+      reference_rate: rate.toFixed(7),
+      reference_rate_source: fx.rate.source,
+      reference_rate_as_of: fx.rate.asOf,
     };
     quotes.set(id, quote);
     res.json(quote);
