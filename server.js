@@ -299,6 +299,24 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
           : "The EUR/TRY reference rate source is unreachable; refusing to quote.",
     });
 
+  // Reference-rate provenance travels in X-Reference-Rate-* headers, never in
+  // the SEP-38 response body (its schema forbids additional properties).
+  const setReferenceHeaders = (res, rate, fxRate) => {
+    res.set("X-Reference-Rate", rate.toFixed(7));
+    res.set("X-Reference-Rate-Source", fxRate.source);
+    res.set("X-Reference-Rate-As-Of", fxRate.asOf);
+  };
+
+  // Sends a stored quote with its internal _reference_* props stripped from
+  // the body and surfaced as headers instead.
+  const sendQuote = (res, quote) => {
+    const { _reference_rate, _reference_rate_source, _reference_rate_as_of, ...body } = quote;
+    if (_reference_rate) res.set("X-Reference-Rate", _reference_rate);
+    if (_reference_rate_source) res.set("X-Reference-Rate-Source", _reference_rate_source);
+    if (_reference_rate_as_of) res.set("X-Reference-Rate-As-Of", _reference_rate_as_of);
+    res.json(body);
+  };
+
   app.get("/sep38/prices", async (req, res) => {
     const { sell_asset, sell_amount, buy_amount } = req.query;
     if (!sell_asset || (!sell_amount && !buy_amount)) {
@@ -346,16 +364,15 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
       sellAmount: sell_amount ? Number(sell_amount) : undefined,
       buyAmount: buy_amount ? Number(buy_amount) : undefined,
     });
+    // Reference-rate provenance goes in headers, not the body: the SEP-38
+    // GET /price schema forbids additional body properties.
+    setReferenceHeaders(res, rate, fx.rate);
     res.json({
       price: p.price,
       total_price: p.totalPrice,
       sell_amount: p.sellAmount,
       buy_amount: p.buyAmount,
       fee: { total: p.feeString, asset: `stellar:EURC:${EURC_ISSUER}`, details: [{ name: "Mock anchor fee", amount: p.feeString }] },
-      // Reference rate kept distinct from the quoted transfer price.
-      reference_rate: rate.toFixed(7),
-      reference_rate_source: fx.rate.source,
-      reference_rate_as_of: fx.rate.asOf,
     });
   });
 
@@ -393,12 +410,14 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
       sell_amount: p.sellAmount,
       buy_amount: p.buyAmount,
       fee: { total: p.feeString, asset: sell_asset, details: [{ name: "Mock anchor fee", amount: p.feeString }] },
-      reference_rate: rate.toFixed(7),
-      reference_rate_source: fx.rate.source,
-      reference_rate_as_of: fx.rate.asOf,
+      // Internal only — stripped from the body and sent as headers by
+      // sendQuote(); the SEP-38 quote schema forbids additional body props.
+      _reference_rate: rate.toFixed(7),
+      _reference_rate_source: fx.rate.source,
+      _reference_rate_as_of: fx.rate.asOf,
     };
     quotes.set(id, quote);
-    res.json(quote);
+    sendQuote(res, quote);
   });
 
   app.get("/sep38/quote/:id", (req, res) => {
@@ -406,7 +425,7 @@ desc="MOCK / SIMULATED representation of Turkish Lira. Not backed by any bank, n
     if (!account) return;
     const quote = quotes.get(req.params.id);
     if (!quote) return res.status(404).json({ error: "quote not found" });
-    res.json(quote);
+    sendQuote(res, quote);
   });
 
   // ---- SEP-12: Customer Info ----
